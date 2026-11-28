@@ -27,6 +27,10 @@ public class KillHUD implements IGuiOverlay {
 
     private final Deque<KillMessage> messages = new LinkedList<>();
 
+    // Cache of flipped icon textures keyed by the source texture, so we don't
+    // decode a new NativeImage / register a new DynamicTexture every frame.
+    private static final Map<ResourceLocation, ResourceLocation> FLIPPED_TEXTURE_CACHE = new HashMap<>();
+
     public void pushKill(UUID attacker, UUID victim, String attackerName, String victimName,
                          String attackerTeam, String victimTeam,
             ResourceLocation weaponIcon, boolean isHeadShot) {
@@ -118,6 +122,14 @@ public class KillHUD implements IGuiOverlay {
     }
 
     public static ResourceLocation get_flipped_texture(ResourceLocation textureLocation){
+        // Return the cached flipped texture instead of decoding and registering
+        // a new NativeImage/DynamicTexture on every call (this used to leak
+        // native memory, since neither was ever closed/released).
+        ResourceLocation cached = FLIPPED_TEXTURE_CACHE.get(textureLocation);
+        if (cached != null) {
+            return cached;
+        }
+
         Resource resource = Minecraft.getInstance().getResourceManager().getResource(textureLocation).orElseThrow();
 
         NativeImage image = null;
@@ -127,8 +139,12 @@ public class KillHUD implements IGuiOverlay {
             Taczcustomdeath.LOGGER.error("Failed to load and flip texture: {}", textureLocation, e);
         }
 
-// Flip horizontally
-        if (image != null) {
+        if (image == null) {
+            return textureLocation;
+        }
+
+        try {
+            // Flip horizontally
             int width = image.getWidth();
             int height = image.getHeight();
             for (int y = 0; y < height; y++) {
@@ -140,11 +156,17 @@ public class KillHUD implements IGuiOverlay {
                 }
             }
 
-// Create a new dynamic texture
+            // Create a new dynamic texture, registered under a name unique to the
+            // source texture so repeated calls for different icons don't collide.
             DynamicTexture dynTex = new DynamicTexture(image);
-            return Minecraft.getInstance().getTextureManager().register("flipped_texture", dynTex);
+            ResourceLocation flipped = Minecraft.getInstance().getTextureManager()
+                    .register("flipped_" + textureLocation.getNamespace() + "_" + textureLocation.getPath().replace('/', '_'), dynTex);
+            FLIPPED_TEXTURE_CACHE.put(textureLocation, flipped);
+            return flipped;
+        } catch (RuntimeException e) {
+            image.close();
+            throw e;
         }
-        return textureLocation;
     }
 
     @Override
